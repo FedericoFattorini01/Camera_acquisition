@@ -9,6 +9,7 @@ from camera_config import param
 # ── Cartella di salvataggio locale ─────────────────────────────────────
 save_fold = Path("/home/fattorinif/Documents/FEM/FLAVESCENZA_DORATA/NikonD80")
 
+
 def run_acquisition():
     camera = None
  
@@ -20,6 +21,7 @@ def run_acquisition():
  
     metadati = {
         'site' : site,
+        
         'variety' : variety,
         'is_calib' : is_calib
     }

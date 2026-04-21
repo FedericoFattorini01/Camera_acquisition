@@ -148,8 +148,8 @@ def capture_image(camera, save_dir: Path, shot_number: int, info_metadati: dict)
                 last_error = e
             finally:
                 gc.collect()
-        if not succes:
-            print(f"ERROR CRITICO: Impossibile scaricare {name}")
+        #if not succes:
+        #    print(f"ERROR CRITICO: Impossibile scaricare {name}")
 
     return saved_paths
 

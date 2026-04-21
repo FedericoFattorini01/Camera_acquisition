@@ -7,9 +7,14 @@ Lo script principale configura la fotocamera, esegue lo scatto e salva i file pr
 ## Contenuto della cartella
 
 - `shot.py`: entry point per l'acquisizione.
-- `nikon_uitilis.py`: funzioni di connessione, configurazione, scatto, download e gestione dei contatori.
-- `parametri_possibili_NikonD80.yaml`: parametri utilizzati nella configurazione.
+- `nikon_uitilis.py`: file contenente le funzioni per :
+    - Connettersi
+    - Applicare i parametri di configurazione della camera 
+    - Scattare (download e gestione dei contatori)
+- `camera_config.py` : Paremetri modificati e ritenuti opportuni modificare 
+- `metadati.py` : Elenco dei siti e delle varietà disponibili con la relativa nomenclatura
 - `nikon_d80_options.txt`: elenco opzioni lette dalla Nikon D80.
+
 
 ## Setup locale
 
