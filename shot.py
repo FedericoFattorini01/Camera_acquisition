@@ -7,7 +7,7 @@ from camera_config import param
 
 
 # ── Cartella di salvataggio locale ─────────────────────────────────────
-save_fold = Path("/home/fattorinif/Documents/FEM/FLAVESCENZA_DORATA/NikonD80")
+save_fold = Path("/percorso/verso/cartella/di/destinazione/")
 
 
 def run_acquisition():
