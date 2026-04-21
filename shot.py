@@ -1,42 +1,15 @@
 from nikon_utils import connect_camera, configure_camera, capture_image, get_next_shot_number, save_shot_number
 from pathlib import Path
+from metadati import site, variety
 
 # ── Parametri camera ───────────────────────────────────────────────────
-param = {
-    "expprogram"            : "A",
-    "f-number"              : "f/18",
-    "iso"                   : "100",
-    "imagequality"          : "NEF+Fine",  
-    "capturetarget"         : "Internal RAM",
-    "isoauto"               : "off",
-    "autoiso"               : "off",
-    "whitebalance"          : "Color Temperature 5000K",
-    "exposurecompensation"  : "0",
-    "exposurecompensation2" : "Off",
-    "colormodel"            : "sRGB (nature)",
-    "optimizeimage"         : "Normal",
-    "sharpening"            : "None",
-    "tonecompensation"      : "Normal",
-    "saturation"            : "Normal",
-    "focusmode"             : "Manual",
-    "autofocusarea"         : "Centre",
-    "exposuredelaymode"     : "Off",
-    "exposurelock"          : "Off",
-    "filenrsequencing"      : "On",
-    "imagereview"           : "On",
-    "exposuremetermode"     : "Center Weighted",
-    "thumbsize"             : "large",
-    "highisonr"             : "Off",
-    "af-area-illumination"  : "Off",
-    
-}
+from camera_config import param
+
 
 # ── Cartella di salvataggio locale ─────────────────────────────────────
 save_fold = Path("/home/fattorinif/Documents/FEM/FLAVESCENZA_DORATA/NikonD80")
 
-# metadati
-site = 3
-variety= 'ECO1'
+
 
 def run_acquisition():
     camera = None
