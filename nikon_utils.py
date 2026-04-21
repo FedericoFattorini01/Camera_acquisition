@@ -132,7 +132,7 @@ def capture_image(camera, save_dir: Path, shot_number: int, info_metadati: dict)
             continue
      
         destination = save_dir / f"{base_name}{ext}"
-        succes = False
+        #succes = False
      
         for attempt in range(1,6):
             try:
@@ -145,7 +145,7 @@ def capture_image(camera, save_dir: Path, shot_number: int, info_metadati: dict)
                 break
             except gp.GPhoto2Error as e:
                 print(f'-- Tentativo {attempt} fallito per {name}: {e}')
-                last_error = e
+                #last_error = e
             finally:
                 gc.collect()
         #if not succes:
@@ -157,7 +157,8 @@ def get_next_shot_number(file_path=Path("last_shot.txt")):
     if file_path.exists():
         try:
             return int(file_path.read_text().strip()) + 1
-        except: return 1  # noqa: E701
+        except ValueError:
+            return 1  # noqa: E701
     return 1
 
 def save_shot_number(number, file_path=Path("last_shot.txt")):
