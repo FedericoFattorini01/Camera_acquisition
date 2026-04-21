@@ -9,8 +9,6 @@ from camera_config import param
 # ── Cartella di salvataggio locale ─────────────────────────────────────
 save_fold = Path("/home/fattorinif/Documents/FEM/FLAVESCENZA_DORATA/NikonD80")
 
-
-
 def run_acquisition():
     camera = None
  
@@ -46,11 +44,6 @@ def run_acquisition():
      
     except Exception as e:
         print(f'-- Errore --> {e}')
-     
-    #finally:
-    #    if camera:
-    #        camera.exit()
-    #        print('-- Connessione chiusa --')
 
 if __name__ =='__main__':
     run_acquisition()
