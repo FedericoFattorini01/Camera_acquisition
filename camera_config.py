@@ -1,12 +1,13 @@
 param = {
-    "expprogram"            : "A",
-    "f-number"              : "f/18",
+    "expprogram"            : "M",
+    "f-number"              : "f/16",
+    "shutterspeed"          : "0.0500s",
     "iso"                   : "100",
     "imagequality"          : "NEF+Fine",  
     "capturetarget"         : "Internal RAM",
     "isoauto"               : "off",
     "autoiso"               : "off",
-    "whitebalance"          : "Color Temperature 5000K",
+    "whitebalance"          : "Color Temperature 5800K",
     "exposurecompensation"  : "0",
     "exposurecompensation2" : "Off",
     "colormodel"            : "sRGB (nature)",
@@ -24,5 +25,4 @@ param = {
     "thumbsize"             : "large",
     "highisonr"             : "Off",
     "af-area-illumination"  : "Off",
-    
 }
