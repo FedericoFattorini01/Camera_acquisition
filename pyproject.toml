@@ -9,5 +9,6 @@ dependencies = [
     "gphoto2>=2.6.3",
     "pillow>=13.0.0",
     "pyqt5>=5.15.11",
+    "pyside6>=6.12.1",
     "tzlocal>=5.4.5",
 ]
