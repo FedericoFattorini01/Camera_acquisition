@@ -23,6 +23,22 @@ uv sync pyproject.toml
 uv run python shot.py
 ```
 
+## Interfaccia grafica
+
+Avviare la GUI con:
+
+```bash
+uv run python gui.py
+```
+
+La GUI carica i campi da `fields.parquet` e le varietà da
+`codici_registro_nazionale_var_vino_aggregate.csv`. Entrambi i menu restano
+editabili per consentire l'inserimento manuale di un codice. Dopo lo scatto
+viene mostrata l'anteprima JPEG: scegliendo **Salva NEF + JPEG** i file vengono
+spostati nella cartella di destinazione e il contatore condiviso viene
+aggiornato; scegliendo **Scarta** i file temporanei vengono eliminati e il
+contatore resta invariato.
+
 ## Parametri da adattare prima dell'uso
 
 Nel file `shot.py` ci sono alcuni valori locali da personalizzare in base alla postazione o alla campagna:
@@ -32,6 +48,11 @@ Nel file `shot.py` ci sono alcuni valori locali da personalizzare in base alla p
 - `variety`  : Varietà del materiale da fotografare
 - parametri camera nel dizionario `param`
 
-## Note sui file locali
+## Contatore degli scatti
 
-All'avvio del codice vengono creati i file `counter_calib.txt` e `counter_session.txt`, i quali tengono traccia del progressivo degli scatti sulla macchina locale, tramite i quali è possibile modificare il numero dello scatto in base alla sessione (calibrazione o acquisizione), nel caso fosse necessario, altrimenti aumenterà in modo progressivo insieme al numero di scatti.
+Il file locale `counter_session.txt` contiene l'ultimo progressivo usato ed è
+condiviso fra calibrazione e campagna di acquisizione, in modo che ogni scatto
+abbia un numero progressivo generico. Prima dello scatto lo script propone il
+numero successivo: premere Invio per accettarlo oppure inserire manualmente un
+altro intero positivo. Il contatore viene aggiornato solo dopo che almeno un
+file è stato scaricato correttamente.

@@ -17,13 +17,15 @@
 #13,Villa Montagna
 #14,Villazzano
 # 15 - Tenna
-#                                                   #
+#  232 TEROLDEGO
+#  194 PINOT GRIGIO                                                 #
 #                      VARIETA' DISPONIBILI                      #
 #                                                                #
 # 'CH'   → Chardonnay                                            #
 # 'ECO1' → IASMA ECO 1                                           #
-# 'CV'   → Collezione varietale                                  #
+# 'CV'   → Collezione varietale   
+# 238, TRAMINER AROMATICO Rs.                                  #
 ##################################################################
 
-site = 14
-variety= '298'
+site = '78R-A'
+variety= '158'

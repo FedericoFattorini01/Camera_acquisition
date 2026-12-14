@@ -156,10 +156,15 @@ def capture_image(camera, save_dir: Path, shot_number: int, info_metadati: dict)
 def get_next_shot_number(file_path=Path("last_shot.txt")):
     if file_path.exists():
         try:
-            return int(file_path.read_text().strip()) + 1
-        except ValueError:
-            return 1  # noqa: E701
+            last_shot = int(file_path.read_text().strip())
+            if last_shot < 0:
+                raise ValueError
+            return last_shot + 1
+        except (OSError, ValueError):
+            return 1
     return 1
 
 def save_shot_number(number, file_path=Path("last_shot.txt")):
-    file_path.write_text(str(number))
+    temporary_file = file_path.with_suffix(f"{file_path.suffix}.tmp")
+    temporary_file.write_text(str(number), encoding="utf-8")
+    temporary_file.replace(file_path)
