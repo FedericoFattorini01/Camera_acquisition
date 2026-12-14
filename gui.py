@@ -5,12 +5,22 @@ import tempfile
 from pathlib import Path
 
 import duckdb
-from PySide6.QtCore import QEvent, QMetaObject, QObject, Qt, QThread, Signal, Slot
+from PySide6.QtCore import (
+    QEvent,
+    QMetaObject,
+    QObject,
+    QStringListModel,
+    Qt,
+    QThread,
+    Signal,
+    Slot,
+)
 from PySide6.QtGui import QCloseEvent, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QCompleter,
     QFileDialog,
     QFormLayout,
     QHBoxLayout,
@@ -21,6 +31,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QSpinBox,
     QSplitter,
     QVBoxLayout,
@@ -38,15 +49,11 @@ from nikon_utils import (
     save_shot_number,
 )
 
-
 BASE_DIR = Path(__file__).resolve().parent
 COUNTER_FILE = BASE_DIR / "counter_session.txt"
 VARIETIES_FILE = BASE_DIR / "codici_registro_nazionale_var_vino_aggregate.csv"
 FIELDS_FILE = BASE_DIR / "fields.parquet"
-DEFAULT_SAVE_DIR = Path(
-    "/media/fattorinif/SSD_2T/flavescenza_dorata/"
-    "2.rilievi/CAMPIONAMENTI/muller_thurgau/foto"
-)
+DEFAULT_SAVE_DIR = Path("")
 
 
 class CameraWorker(QObject):
@@ -75,7 +82,7 @@ class CameraWorker(QObject):
         try:
             self._ensure_camera()
             self.connected.emit("Nikon D80 connessa e configurata")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             self._release_camera()
             self.error.emit(str(exc))
 
@@ -120,12 +127,12 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle("Acquisizione remota Nikon D80")
         self.resize(1120, 720)
-
         self.pending_dir = None
         self.pending_files = []
         self.preview_pixmap = None
         self.busy = False
         self.varieties = []
+        self.fields = []
 
         self._build_ui()
         self._load_metadata()
@@ -153,11 +160,33 @@ class MainWindow(QMainWindow):
         connection_row.addWidget(self.connect_button)
         form.addRow("Fotocamera", connection_row)
 
+        # Campo di ricerca con autocompletamento QCompleter
+        field_search_layout = QHBoxLayout()
+        self.field_search = QLineEdit()
+        self.field_search.setPlaceholderText("Inserisci il codice campo (es. 1, 367)")
+        self.field_search.setClearButtonEnabled(True)
+        self.field_search.textChanged.connect(self._filter_fields)
+        self.field_search.installEventFilter(self)
+
         self.field_combo = QComboBox()
         self.field_combo.setEditable(True)
         self.field_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-        self.field_combo.setPlaceholderText("Seleziona o inserisci il codice campo")
-        form.addRow("Campo", self.field_combo)
+        self.field_combo.setPlaceholderText("Seleziona il campo")
+        self.field_combo.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+
+        # Completer per il campo usando QStringListModel
+        self.field_completer = QCompleter()
+        self.field_completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        self.field_completer.setCompletionMode(
+            QCompleter.CompletionMode.PopupCompletion
+        )
+        self.field_search.setCompleter(self.field_completer)
+        self.field_completer.activated.connect(self._on_field_selected)
+
+        field_search_layout.addWidget(QLabel("🔍"))
+        field_search_layout.addWidget(self.field_search, 1)
+        field_search_layout.addWidget(self.field_combo)
+        form.addRow("Campo", field_search_layout)
 
         self.variety_search = QLineEdit()
         self.variety_search.setPlaceholderText("Cerca per codice o nome...")
@@ -297,9 +326,7 @@ class MainWindow(QMainWindow):
             }
             """
         )
-        self.variety_suggestions.itemClicked.connect(
-            self._select_variety_item
-        )
+        self.variety_suggestions.itemClicked.connect(self._select_variety_item)
         self.variety_suggestions.hide()
 
     def _build_worker(self):
@@ -315,13 +342,23 @@ class MainWindow(QMainWindow):
         self.worker.status.connect(self._show_status)
         self.worker_thread.start()
 
+    def _create_fields_list(self):
+        """Crea una lista di stringhe per il QCompleter dai campi disponibili."""
+        return [f"{code} — {name}" for code, name in self.fields]
+
     def _load_metadata(self):
         try:
             with VARIETIES_FILE.open(encoding="utf-8-sig", newline="") as stream:
                 rows = list(csv.DictReader(stream))
             for row in rows:
-                code = (row.get("Codice") or "").strip()
-                name = (row.get("Varieta") or "").strip()
+                # CSV columns: variety_code, variety_name
+                code = (row.get("variety_code") or "").strip()
+                name = (row.get("variety_name") or "").strip()
+                # Fallback to old column names for compatibility
+                if not code:
+                    code = (row.get("Codice") or "").strip()
+                if not name:
+                    name = (row.get("Varieta") or "").strip()
                 if code:
                     self.varieties.append((code, name))
             self._filter_varieties()
@@ -339,9 +376,22 @@ class MainWindow(QMainWindow):
             ).fetchall()
             connection.close()
             for raw_code, raw_name in rows:
-                code = str(int(raw_code)) if float(raw_code).is_integer() else str(raw_code)
-                name = str(raw_name or "").strip()
-                self.field_combo.addItem(f"{code} — {name}", code)
+                try:
+                    code_str = str(raw_code).strip()
+                    if "." in code_str:
+                        try:
+                            f_val = float(code_str)
+                            code = str(int(f_val)) if f_val.is_integer() else code_str
+                        except ValueError:
+                            code = code_str
+                    else:
+                        code = code_str
+
+                    name = str(raw_name or "").strip()
+                    self.fields.append((code, name))
+                except Exception as e:
+                    print(f"Error processing row {raw_code}: {e}")
+                    continue
         except Exception as exc:
             self._metadata_warning("campi", exc)
 
@@ -349,6 +399,9 @@ class MainWindow(QMainWindow):
         self.variety_combo.setCurrentIndex(-1)
         self.field_combo.setEditText(str(default_site))
         self.variety_combo.setEditText(str(default_variety))
+
+        # Inizializza il completer con la lista dei campi
+        self.field_completer.setModel(self._create_filtered_model(""))
 
     @Slot(str)
     def _select_variety_suggestion(self, suggestion):
@@ -364,6 +417,13 @@ class MainWindow(QMainWindow):
     @Slot(QListWidgetItem)
     def _select_variety_item(self, item):
         self._select_variety_suggestion(item.text())
+
+    @Slot(str)
+    def _on_field_selected(self, text):
+        """Handle field completer selection - set field_combo to the selected field."""
+        self.field_combo.setCurrentText(text)
+        self.field_search.clear()
+        self.field_completer.popup().hide()
 
     def _show_variety_suggestions(self):
         if not self.variety_suggestions.count():
@@ -388,37 +448,80 @@ class MainWindow(QMainWindow):
         self.variety_suggestions.raise_()
 
     @Slot()
+    def _filter_fields(self):
+        query = self.field_search.text().strip().casefold()
+        model = self._create_filtered_model(query)
+
+        self.field_completer.setModel(model)
+
+        # Mostra suggerimenti se stiamo digitando
+        if query:
+            self.field_search.setStyleSheet("QLineEdit { border: 2px solid #2f70b7; }")
+        else:
+            self.field_search.setStyleSheet("QLineEdit { border: 1px solid #7a7a7a; }")
+
+    def _create_filtered_model(self, query):
+        model = QStringListModel()
+        all_items = self._create_fields_list()
+
+        exact_matches = []
+        partial_matches = []
+
+        for item in all_items:
+            # L'item è nel formato "code — name"
+            parts = item.split(" — ", 1)
+            code = parts[0] if len(parts) > 1 else parts[0]
+            display = item.casefold()
+
+            if not query:
+                partial_matches.append(item)
+            elif query in display:
+                exact_matches.append(item)
+            elif query in code:
+                partial_matches.append(item)
+
+        matches = exact_matches + partial_matches[:20]
+        model.setStringList(matches)
+        return model
+
+    @Slot(str)
     def _filter_varieties(self):
         query = self.variety_search.text().strip().casefold()
-        matches = [
-            (code, name)
-            for code, name in self.varieties
-            if not query
-            or query in f"{code} — {name}".casefold()
-        ]
 
         self.variety_combo.blockSignals(True)
         self.variety_combo.clear()
+
+        matches = [
+            (code, name)
+            for code, name in self.varieties
+            if not query or query in f"{code} — {name}".casefold()
+        ]
+
         for code, name in matches:
             self.variety_combo.addItem(f"{code} — {name}", code)
+
         self.variety_combo.setCurrentIndex(-1)
         self.variety_combo.blockSignals(False)
 
-        total = len(self.varieties)
-        self.variety_count_label.setText(f"{len(matches)}/{total}")
+        self.variety_count_label.setText(f"{len(matches)}/{len(self.varieties)}")
         self.variety_suggestions.clear()
         for code, name in matches[:50]:
             self.variety_suggestions.addItem(f"{code} — {name}")
+
         if query and matches and self.variety_search.hasFocus():
             self._show_variety_suggestions()
         else:
             self.variety_suggestions.hide()
 
     def eventFilter(self, watched, event):
+        variety_search = getattr(self, "variety_search", None)
+        variety_suggestions = getattr(self, "variety_suggestions", None)
         if (
-            watched is self.variety_search
+            variety_search is not None
+            and variety_suggestions is not None
+            and watched is variety_search
             and event.type() == QEvent.Type.KeyPress
-            and self.variety_suggestions.isVisible()
+            and variety_suggestions.isVisible()
         ):
             key = event.key()
             current = self.variety_suggestions.currentRow()
@@ -558,8 +661,8 @@ class MainWindow(QMainWindow):
         self._show_status(f"Anteprima pronta: {names}")
         self.save_button.setEnabled(True)
         self.discard_button.setEnabled(True)
-        self._set_busy(False)
         self.capture_button.setEnabled(False)
+        self._set_busy(False)
 
     def _save_capture(self):
         destination = Path(self.save_path.text().strip()).expanduser()
@@ -576,10 +679,7 @@ class MainWindow(QMainWindow):
             return
 
         try:
-            partials = [
-                target.with_name(f".{target.name}.part")
-                for target in targets
-            ]
+            partials = [target.with_name(f".{target.name}.part") for target in targets]
             committed = []
             for source, partial in zip(self.pending_files, partials):
                 shutil.copy2(source, partial)
@@ -598,9 +698,7 @@ class MainWindow(QMainWindow):
 
         self._clear_pending()
         self._refresh_counter()
-        self._show_status(
-            "Salvati: " + ", ".join(str(path) for path in saved)
-        )
+        self._show_status("Salvati: " + ", ".join(str(path) for path in saved))
 
     def _discard_capture(self):
         answer = QMessageBox.question(
