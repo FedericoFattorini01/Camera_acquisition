@@ -1,0 +1,707 @@
+import csv
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+import duckdb
+from PySide6.QtCore import QEvent, QMetaObject, QObject, Qt, QThread, Signal, Slot
+from PySide6.QtGui import QCloseEvent, QPixmap
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QFileDialog,
+    QFormLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMainWindow,
+    QMessageBox,
+    QPushButton,
+    QSpinBox,
+    QSplitter,
+    QVBoxLayout,
+    QWidget,
+)
+
+from camera_config import param
+from metadati import site as default_site
+from metadati import variety as default_variety
+from nikon_utils import (
+    capture_image,
+    configure_camera,
+    connect_camera,
+    get_next_shot_number,
+    save_shot_number,
+)
+
+
+BASE_DIR = Path(__file__).resolve().parent
+COUNTER_FILE = BASE_DIR / "counter_session.txt"
+VARIETIES_FILE = BASE_DIR / "codici_registro_nazionale_var_vino_aggregate.csv"
+FIELDS_FILE = BASE_DIR / "fields.parquet"
+DEFAULT_SAVE_DIR = Path(
+    "/media/fattorinif/SSD_2T/flavescenza_dorata/"
+    "2.rilievi/CAMPIONAMENTI/muller_thurgau/foto"
+)
+
+
+class CameraWorker(QObject):
+    connected = Signal(str)
+    captured = Signal(list)
+    error = Signal(str)
+    status = Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        self.camera = None
+        self.configured = False
+
+    def _ensure_camera(self):
+        if self.camera is None:
+            self.status.emit("Connessione alla Nikon D80...")
+            self.camera = connect_camera()
+            self.configured = False
+        if not self.configured:
+            self.status.emit("Applicazione della configurazione...")
+            configure_camera(self.camera, param)
+            self.configured = True
+
+    @Slot()
+    def connect_and_configure(self):
+        try:
+            self._ensure_camera()
+            self.connected.emit("Nikon D80 connessa e configurata")
+        except Exception as exc:
+            self._release_camera()
+            self.error.emit(str(exc))
+
+    @Slot(str, int, dict)
+    def acquire(self, staging_dir, shot_number, metadata):
+        try:
+            self._ensure_camera()
+            self.connected.emit("Nikon D80 connessa e configurata")
+            self.status.emit(f"Acquisizione dello scatto {shot_number}...")
+            paths = capture_image(
+                self.camera,
+                Path(staging_dir),
+                shot_number,
+                metadata,
+            )
+            if not paths:
+                raise RuntimeError("La fotocamera non ha restituito file scaricabili.")
+            self.captured.emit([str(path) for path in paths])
+        except Exception as exc:
+            self.error.emit(str(exc))
+
+    def _release_camera(self):
+        if self.camera is not None:
+            try:
+                self.camera.exit()
+            except Exception:
+                pass
+        self.camera = None
+        self.configured = False
+
+    @Slot()
+    def disconnect_camera(self):
+        self._release_camera()
+
+
+class MainWindow(QMainWindow):
+    request_connect = Signal()
+    request_capture = Signal(str, int, dict)
+    request_disconnect = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("Acquisizione remota Nikon D80")
+        self.resize(1120, 720)
+
+        self.pending_dir = None
+        self.pending_files = []
+        self.preview_pixmap = None
+        self.busy = False
+        self.varieties = []
+
+        self._build_ui()
+        self._load_metadata()
+        self._build_worker()
+        self._refresh_counter()
+
+    def _build_ui(self):
+        self.root = QWidget()
+        self.setCentralWidget(self.root)
+        outer_layout = QVBoxLayout(self.root)
+
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        outer_layout.addWidget(splitter, 1)
+
+        controls = QWidget()
+        controls_layout = QVBoxLayout(controls)
+        form = QFormLayout()
+        controls_layout.addLayout(form)
+
+        self.connection_label = QLabel("Fotocamera non connessa")
+        self.connect_button = QPushButton("Connetti e configura")
+        self.connect_button.clicked.connect(self._connect_camera)
+        connection_row = QHBoxLayout()
+        connection_row.addWidget(self.connection_label, 1)
+        connection_row.addWidget(self.connect_button)
+        form.addRow("Fotocamera", connection_row)
+
+        self.field_combo = QComboBox()
+        self.field_combo.setEditable(True)
+        self.field_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.field_combo.setPlaceholderText("Seleziona o inserisci il codice campo")
+        form.addRow("Campo", self.field_combo)
+
+        self.variety_search = QLineEdit()
+        self.variety_search.setPlaceholderText("Cerca per codice o nome...")
+        self.variety_search.setClearButtonEnabled(True)
+        self.variety_search.textChanged.connect(self._filter_varieties)
+        self.variety_search.installEventFilter(self)
+        search_row = QHBoxLayout()
+        search_icon = QLabel("🔍")
+        search_icon.setToolTip("Ricerca varietà")
+        search_row.addWidget(search_icon)
+        search_row.addWidget(self.variety_search, 1)
+        self.variety_count_label = QLabel()
+        search_row.addWidget(self.variety_count_label)
+        form.addRow("Ricerca varietà", search_row)
+
+        self.variety_combo = QComboBox()
+        self.variety_combo.setEditable(True)
+        self.variety_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.variety_combo.setPlaceholderText("Seleziona o inserisci il codice varietà")
+        form.addRow("Varietà", self.variety_combo)
+
+        self.calibration_check = QCheckBox("Scatto di calibrazione")
+        form.addRow("Tipo", self.calibration_check)
+
+        self.counter_spin = QSpinBox()
+        self.counter_spin.setRange(1, 99999)
+        self.counter_spin.setToolTip(
+            "Progressivo proposto dal contatore condiviso; può essere modificato."
+        )
+        form.addRow("Progressivo", self.counter_spin)
+
+        self.save_path = QLineEdit(str(DEFAULT_SAVE_DIR))
+        browse_button = QPushButton("Sfoglia...")
+        browse_button.clicked.connect(self._choose_directory)
+        directory_row = QHBoxLayout()
+        directory_row.addWidget(self.save_path, 1)
+        directory_row.addWidget(browse_button)
+        form.addRow("Destinazione", directory_row)
+
+        self.capture_button = QPushButton("Acquisisci immagine")
+        self.capture_button.setMinimumHeight(48)
+        self.capture_button.clicked.connect(self._start_capture)
+        controls_layout.addWidget(self.capture_button)
+
+        self.status_label = QLabel("Pronta")
+        self.status_label.setWordWrap(True)
+        controls_layout.addWidget(self.status_label)
+        controls_layout.addStretch(1)
+
+        preview_panel = QWidget()
+        preview_layout = QVBoxLayout(preview_panel)
+        self.preview_label = QLabel(
+            "Dopo l'acquisizione, qui verrà mostrata l'anteprima JPEG."
+        )
+        self.preview_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.preview_label.setMinimumSize(500, 420)
+        self.preview_label.setStyleSheet(
+            "QLabel { background: #202124; color: #dddddd; padding: 12px; }"
+        )
+        preview_layout.addWidget(self.preview_label, 1)
+
+        decision_row = QHBoxLayout()
+        self.discard_button = QPushButton("Scarta")
+        self.discard_button.clicked.connect(self._discard_capture)
+        self.save_button = QPushButton("Salva NEF + JPEG")
+        self.save_button.clicked.connect(self._save_capture)
+        self.discard_button.setMinimumSize(180, 58)
+        self.save_button.setMinimumSize(220, 58)
+        self.discard_button.setStyleSheet(
+            """
+            QPushButton {
+                background-color: #c62828;
+                color: white;
+                border: none;
+                border-radius: 7px;
+                padding: 12px 22px;
+                font-size: 16px;
+                font-weight: 700;
+            }
+            QPushButton:hover { background-color: #d32f2f; }
+            QPushButton:pressed { background-color: #9f1f1f; }
+            QPushButton:disabled {
+                background-color: #765b5b;
+                color: #d8d8d8;
+            }
+            """
+        )
+        self.save_button.setStyleSheet(
+            """
+            QPushButton {
+                background-color: #2e7d32;
+                color: white;
+                border: none;
+                border-radius: 7px;
+                padding: 12px 22px;
+                font-size: 16px;
+                font-weight: 700;
+            }
+            QPushButton:hover { background-color: #388e3c; }
+            QPushButton:pressed { background-color: #1f5c23; }
+            QPushButton:disabled {
+                background-color: #5d705e;
+                color: #d8d8d8;
+            }
+            """
+        )
+        self.discard_button.setEnabled(False)
+        self.save_button.setEnabled(False)
+        decision_row.addStretch(1)
+        decision_row.addWidget(self.discard_button)
+        decision_row.addWidget(self.save_button)
+        preview_layout.addLayout(decision_row)
+
+        splitter.addWidget(controls)
+        splitter.addWidget(preview_panel)
+        splitter.setSizes([420, 700])
+
+        self.variety_suggestions = QListWidget(self.root)
+        self.variety_suggestions.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.variety_suggestions.setUniformItemSizes(True)
+        self.variety_suggestions.setStyleSheet(
+            """
+            QListWidget {
+                background: white;
+                color: #202124;
+                border: 1px solid #7a7a7a;
+                border-radius: 4px;
+                padding: 3px;
+            }
+            QListWidget::item {
+                min-height: 28px;
+                padding: 3px 7px;
+            }
+            QListWidget::item:selected {
+                background-color: #2f70b7;
+                color: white;
+            }
+            """
+        )
+        self.variety_suggestions.itemClicked.connect(
+            self._select_variety_item
+        )
+        self.variety_suggestions.hide()
+
+    def _build_worker(self):
+        self.worker_thread = QThread(self)
+        self.worker = CameraWorker()
+        self.worker.moveToThread(self.worker_thread)
+        self.request_connect.connect(self.worker.connect_and_configure)
+        self.request_capture.connect(self.worker.acquire)
+        self.request_disconnect.connect(self.worker.disconnect_camera)
+        self.worker.connected.connect(self._camera_connected)
+        self.worker.captured.connect(self._capture_ready)
+        self.worker.error.connect(self._operation_failed)
+        self.worker.status.connect(self._show_status)
+        self.worker_thread.start()
+
+    def _load_metadata(self):
+        try:
+            with VARIETIES_FILE.open(encoding="utf-8-sig", newline="") as stream:
+                rows = list(csv.DictReader(stream))
+            for row in rows:
+                code = (row.get("Codice") or "").strip()
+                name = (row.get("Varieta") or "").strip()
+                if code:
+                    self.varieties.append((code, name))
+            self._filter_varieties()
+        except Exception as exc:
+            self._metadata_warning("varietà", exc)
+
+        try:
+            connection = duckdb.connect()
+            rows = connection.execute(
+                "SELECT site_code, site_name "
+                "FROM read_parquet(?) "
+                "WHERE site_code IS NOT NULL "
+                "ORDER BY site_code",
+                [str(FIELDS_FILE)],
+            ).fetchall()
+            connection.close()
+            for raw_code, raw_name in rows:
+                code = str(int(raw_code)) if float(raw_code).is_integer() else str(raw_code)
+                name = str(raw_name or "").strip()
+                self.field_combo.addItem(f"{code} — {name}", code)
+        except Exception as exc:
+            self._metadata_warning("campi", exc)
+
+        self.field_combo.setCurrentIndex(-1)
+        self.variety_combo.setCurrentIndex(-1)
+        self.field_combo.setEditText(str(default_site))
+        self.variety_combo.setEditText(str(default_variety))
+
+    @Slot(str)
+    def _select_variety_suggestion(self, suggestion):
+        code = suggestion.split(" — ", 1)[0].strip()
+        self.variety_search.setText(suggestion)
+        for index in range(self.variety_combo.count()):
+            if str(self.variety_combo.itemData(index)) == code:
+                self.variety_combo.setCurrentIndex(index)
+                break
+        self.variety_suggestions.hide()
+        self.variety_search.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    @Slot(QListWidgetItem)
+    def _select_variety_item(self, item):
+        self._select_variety_suggestion(item.text())
+
+    def _show_variety_suggestions(self):
+        if not self.variety_suggestions.count():
+            self.variety_suggestions.hide()
+            return
+        position = self.variety_search.mapTo(
+            self.root,
+            self.variety_search.rect().bottomLeft(),
+        )
+        width = max(
+            self.variety_search.width(),
+            self.variety_combo.width(),
+        )
+        height = min(260, self.variety_suggestions.count() * 35 + 8)
+        self.variety_suggestions.setGeometry(
+            position.x(),
+            position.y() + 2,
+            width,
+            height,
+        )
+        self.variety_suggestions.show()
+        self.variety_suggestions.raise_()
+
+    @Slot()
+    def _filter_varieties(self):
+        query = self.variety_search.text().strip().casefold()
+        matches = [
+            (code, name)
+            for code, name in self.varieties
+            if not query
+            or query in f"{code} — {name}".casefold()
+        ]
+
+        self.variety_combo.blockSignals(True)
+        self.variety_combo.clear()
+        for code, name in matches:
+            self.variety_combo.addItem(f"{code} — {name}", code)
+        self.variety_combo.setCurrentIndex(-1)
+        self.variety_combo.blockSignals(False)
+
+        total = len(self.varieties)
+        self.variety_count_label.setText(f"{len(matches)}/{total}")
+        self.variety_suggestions.clear()
+        for code, name in matches[:50]:
+            self.variety_suggestions.addItem(f"{code} — {name}")
+        if query and matches and self.variety_search.hasFocus():
+            self._show_variety_suggestions()
+        else:
+            self.variety_suggestions.hide()
+
+    def eventFilter(self, watched, event):
+        if (
+            watched is self.variety_search
+            and event.type() == QEvent.Type.KeyPress
+            and self.variety_suggestions.isVisible()
+        ):
+            key = event.key()
+            current = self.variety_suggestions.currentRow()
+            if key == Qt.Key.Key_Down:
+                last = self.variety_suggestions.count() - 1
+                self.variety_suggestions.setCurrentRow(min(current + 1, last))
+                return True
+            if key == Qt.Key.Key_Up:
+                self.variety_suggestions.setCurrentRow(max(current - 1, 0))
+                return True
+            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                item = self.variety_suggestions.currentItem()
+                if item is None and self.variety_suggestions.count():
+                    item = self.variety_suggestions.item(0)
+                if item is not None:
+                    self._select_variety_suggestion(item.text())
+                return True
+            if key == Qt.Key.Key_Escape:
+                self.variety_suggestions.hide()
+                return True
+        return super().eventFilter(watched, event)
+
+    def _metadata_warning(self, dataset, exc):
+        QMessageBox.warning(
+            self,
+            "Dati non disponibili",
+            f"Impossibile caricare l'elenco {dataset}. "
+            f"Resta possibile inserire il codice manualmente.\n\n{exc}",
+        )
+
+    @staticmethod
+    def _combo_code(combo):
+        index = combo.currentIndex()
+        if index >= 0 and combo.currentText() == combo.itemText(index):
+            return str(combo.itemData(index)).strip()
+        return combo.currentText().strip()
+
+    def _refresh_counter(self):
+        self.counter_spin.setValue(get_next_shot_number(COUNTER_FILE))
+
+    def _choose_directory(self):
+        selected = QFileDialog.getExistingDirectory(
+            self,
+            "Scegli la cartella di destinazione",
+            self.save_path.text(),
+        )
+        if selected:
+            self.save_path.setText(selected)
+
+    def _connect_camera(self):
+        if self.busy:
+            return
+        self._set_busy(True)
+        self.request_connect.emit()
+
+    def _camera_connected(self, message):
+        self.connection_label.setText(message)
+        self._show_status("Fotocamera pronta.")
+        self._set_busy(False)
+
+    def _start_capture(self):
+        if self.pending_files:
+            QMessageBox.information(
+                self,
+                "Anteprima in attesa",
+                "Salva o scarta l'acquisizione corrente prima di continuare.",
+            )
+            return
+
+        site = self._combo_code(self.field_combo)
+        variety = self._combo_code(self.variety_combo)
+        destination = Path(self.save_path.text().strip()).expanduser()
+        if not site or not variety:
+            QMessageBox.warning(
+                self,
+                "Metadati incompleti",
+                "Inserisci sia il codice del campo sia il codice della varietà.",
+            )
+            return
+        if not self.save_path.text().strip():
+            QMessageBox.warning(
+                self,
+                "Destinazione mancante",
+                "Scegli la cartella in cui salvare le immagini.",
+            )
+            return
+
+        try:
+            destination.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            QMessageBox.critical(
+                self,
+                "Destinazione non accessibile",
+                str(exc),
+            )
+            return
+
+        self.pending_dir = Path(tempfile.mkdtemp(prefix="nikon_d80_"))
+        metadata = {
+            "site": site,
+            "variety": variety,
+            "is_calib": self.calibration_check.isChecked(),
+        }
+        self._set_busy(True)
+        self.preview_pixmap = None
+        self.preview_label.setPixmap(QPixmap())
+        self.preview_label.setText("Acquisizione in corso...")
+        self.request_capture.emit(
+            str(self.pending_dir),
+            self.counter_spin.value(),
+            metadata,
+        )
+
+    def _capture_ready(self, paths):
+        self.pending_files = [Path(path) for path in paths]
+        jpeg = next(
+            (
+                path
+                for path in self.pending_files
+                if path.suffix.lower() in {".jpg", ".jpeg"}
+            ),
+            None,
+        )
+        if jpeg is not None:
+            pixmap = QPixmap(str(jpeg))
+            if pixmap.isNull():
+                self.preview_label.setText("JPEG acquisito, anteprima non leggibile.")
+            else:
+                self.preview_pixmap = pixmap
+                self._update_preview()
+        else:
+            self.preview_label.setText(
+                "Acquisizione completata senza JPEG. Il file può comunque essere salvato."
+            )
+
+        names = ", ".join(path.name for path in self.pending_files)
+        self._show_status(f"Anteprima pronta: {names}")
+        self.save_button.setEnabled(True)
+        self.discard_button.setEnabled(True)
+        self._set_busy(False)
+        self.capture_button.setEnabled(False)
+
+    def _save_capture(self):
+        destination = Path(self.save_path.text().strip()).expanduser()
+        destination.mkdir(parents=True, exist_ok=True)
+        targets = [destination / path.name for path in self.pending_files]
+        collisions = [path.name for path in targets if path.exists()]
+        if collisions:
+            QMessageBox.critical(
+                self,
+                "File già esistenti",
+                "Il salvataggio è stato annullato per non sovrascrivere: "
+                + ", ".join(collisions),
+            )
+            return
+
+        try:
+            partials = [
+                target.with_name(f".{target.name}.part")
+                for target in targets
+            ]
+            committed = []
+            for source, partial in zip(self.pending_files, partials):
+                shutil.copy2(source, partial)
+            for partial, target in zip(partials, targets):
+                partial.replace(target)
+                committed.append(target)
+            save_shot_number(self.counter_spin.value(), COUNTER_FILE)
+            saved = targets
+        except Exception as exc:
+            for partial in locals().get("partials", []):
+                partial.unlink(missing_ok=True)
+            for target in locals().get("committed", []):
+                target.unlink(missing_ok=True)
+            QMessageBox.critical(self, "Errore durante il salvataggio", str(exc))
+            return
+
+        self._clear_pending()
+        self._refresh_counter()
+        self._show_status(
+            "Salvati: " + ", ".join(str(path) for path in saved)
+        )
+
+    def _discard_capture(self):
+        answer = QMessageBox.question(
+            self,
+            "Scartare l'acquisizione?",
+            "I file temporanei NEF/JPEG verranno eliminati e il contatore "
+            "non verrà aggiornato.",
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self._clear_pending()
+            self._show_status("Acquisizione scartata; contatore invariato.")
+
+    def _clear_pending(self):
+        if self.pending_dir is not None:
+            shutil.rmtree(self.pending_dir, ignore_errors=True)
+        self.pending_dir = None
+        self.pending_files = []
+        self.preview_pixmap = None
+        self.preview_label.setPixmap(QPixmap())
+        self.preview_label.setText(
+            "Dopo l'acquisizione, qui verrà mostrata l'anteprima JPEG."
+        )
+        self.save_button.setEnabled(False)
+        self.discard_button.setEnabled(False)
+        self.capture_button.setEnabled(True)
+
+    def _set_busy(self, busy):
+        self.busy = busy
+        self.connect_button.setEnabled(not busy)
+        self.capture_button.setEnabled(not busy and not self.pending_files)
+
+    @Slot(str)
+    def _show_status(self, message):
+        self.status_label.setText(message)
+
+    @Slot(str)
+    def _operation_failed(self, message):
+        self._set_busy(False)
+        if self.pending_dir is not None and not self.pending_files:
+            shutil.rmtree(self.pending_dir, ignore_errors=True)
+            self.pending_dir = None
+        self.preview_label.setText("Acquisizione non riuscita.")
+        self._show_status(f"Errore: {message}")
+        QMessageBox.critical(self, "Errore fotocamera", message)
+
+    def _update_preview(self):
+        if self.preview_pixmap is None:
+            return
+        available = self.preview_label.size()
+        self.preview_label.setPixmap(
+            self.preview_pixmap.scaled(
+                available,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        )
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._update_preview()
+        if self.variety_suggestions.isVisible():
+            self._show_variety_suggestions()
+
+    def closeEvent(self, event: QCloseEvent):
+        if self.busy:
+            QMessageBox.information(
+                self,
+                "Operazione in corso",
+                "Attendi il termine dell'operazione prima di chiudere.",
+            )
+            event.ignore()
+            return
+        if self.pending_files:
+            answer = QMessageBox.question(
+                self,
+                "Acquisizione non salvata",
+                "Chiudendo la finestra l'acquisizione in anteprima verrà scartata. "
+                "Continuare?",
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+        self._clear_pending()
+        if self.worker_thread.isRunning():
+            QMetaObject.invokeMethod(
+                self.worker,
+                "disconnect_camera",
+                Qt.ConnectionType.BlockingQueuedConnection,
+            )
+        self.worker_thread.quit()
+        self.worker_thread.wait(3000)
+        event.accept()
+
+
+def main():
+    app = QApplication(sys.argv)
+    app.setApplicationName("Nikon D80 Remote Capture")
+    window = MainWindow()
+    window.show()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

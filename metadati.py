@@ -8,7 +8,16 @@
 # 4 - Molini bassi (Campus FEM)           → Chardonnay           #
 # 5 - Fontane basse (Campus FEM)          → IASMA ECO 1          #
 # 6 - Giaroni (San Michele)               → Collezione varietale #
-#                                                                #
+# 7 - Mattarello
+# 8 - Weizacher (Campus FEM)
+# 9 - Navicello
+# 10 - Inferno
+# 11,Ravina
+#12,Vigalzano
+#13,Villa Montagna
+#14,Villazzano
+# 15 - Tenna
+#                                                   #
 #                      VARIETA' DISPONIBILI                      #
 #                                                                #
 # 'CH'   → Chardonnay                                            #
@@ -16,5 +25,5 @@
 # 'CV'   → Collezione varietale                                  #
 ##################################################################
 
-site = 4
-variety= 'ECO1'
+site = 14
+variety= '298'

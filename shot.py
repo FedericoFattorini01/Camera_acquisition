@@ -7,8 +7,7 @@ from camera_config import param
 
 
 # ── Cartella di salvataggio locale ─────────────────────────────────────
-save_fold = Path("/percorso/verso/cartella/di/destinazione/")
-
+save_fold = Path("/home/fattorinif/Documents/FEM/flavescenza_dorata/2.rilievi/2026_06_04")
 
 def run_acquisition():
     camera = None
@@ -16,7 +15,7 @@ def run_acquisition():
     tipo = input(" 'c' per CALIBRAZIONE o 'invio' per campagna di acquisizione ").strip().lower()
     is_calib = (tipo == 'c')
  
-    counter_file = Path("counter_calib.txt") if is_calib else Path('counter_session.txt')
+    counter_file = Path('counter_session.txt')
     current_shot = get_next_shot_number(counter_file)
  
     metadati = {
@@ -49,3 +48,4 @@ def run_acquisition():
 
 if __name__ =='__main__':
     run_acquisition()
+    
