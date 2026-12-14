@@ -24,7 +24,7 @@ Il progetto utilizza `uv` per la gestione delle dipendenze:
 ```bash
 # Sincronizza l'ambiente e installa le dipendenze
 git clone https://github.com/FedericoFattorini01/Camera_acquisition.git && 
-cd Camera_config &&
+cd Camera_acquisition &&
 uv sync && 
 
 # Esegui l'interfaccia grafica
