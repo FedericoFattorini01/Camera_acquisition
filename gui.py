@@ -133,6 +133,7 @@ class MainWindow(QMainWindow):
         self.busy = False
         self.varieties = []
         self.fields = []
+        self.field_suggestions = None
 
         self._build_ui()
         self._load_metadata()
@@ -350,17 +351,17 @@ class MainWindow(QMainWindow):
         try:
             with VARIETIES_FILE.open(encoding="utf-8-sig", newline="") as stream:
                 rows = list(csv.DictReader(stream))
-            for row in rows:
-                # CSV columns: variety_code, variety_name
-                code = (row.get("variety_code") or "").strip()
-                name = (row.get("variety_name") or "").strip()
-                # Fallback to old column names for compatibility
-                if not code:
-                    code = (row.get("Codice") or "").strip()
-                if not name:
-                    name = (row.get("Varieta") or "").strip()
-                if code:
-                    self.varieties.append((code, name))
+                for row in rows:
+                    # CSV columns: variety_code, variety_name
+                    code = (row.get("variety_code") or "").strip()
+                    name = (row.get("variety_name") or "").strip()
+                    # Fallback to old column names for compatibility
+                    if not code:
+                        code = (row.get("Codice") or "").strip()
+                    if not name:
+                        name = (row.get("Varieta") or "").strip()
+                    if code:
+                        self.varieties.append((code, name))
             self._filter_varieties()
         except Exception as exc:
             self._metadata_warning("varietà", exc)
@@ -395,6 +396,10 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             self._metadata_warning("campi", exc)
 
+        # Popola il campo combo con i campi disponibili
+        for code, name in self.fields:
+            self.field_combo.addItem(f"{code} — {name}", code)
+
         self.field_combo.setCurrentIndex(-1)
         self.variety_combo.setCurrentIndex(-1)
         self.field_combo.setEditText(str(default_site))
@@ -425,28 +430,6 @@ class MainWindow(QMainWindow):
         self.field_search.clear()
         self.field_completer.popup().hide()
 
-    def _show_variety_suggestions(self):
-        if not self.variety_suggestions.count():
-            self.variety_suggestions.hide()
-            return
-        position = self.variety_search.mapTo(
-            self.root,
-            self.variety_search.rect().bottomLeft(),
-        )
-        width = max(
-            self.variety_search.width(),
-            self.variety_combo.width(),
-        )
-        height = min(260, self.variety_suggestions.count() * 35 + 8)
-        self.variety_suggestions.setGeometry(
-            position.x(),
-            position.y() + 2,
-            width,
-            height,
-        )
-        self.variety_suggestions.show()
-        self.variety_suggestions.raise_()
-
     @Slot()
     def _filter_fields(self):
         query = self.field_search.text().strip().casefold()
@@ -459,6 +442,13 @@ class MainWindow(QMainWindow):
             self.field_search.setStyleSheet("QLineEdit { border: 2px solid #2f70b7; }")
         else:
             self.field_search.setStyleSheet("QLineEdit { border: 1px solid #7a7a7a; }")
+
+        # Mostra suggerimenti in una lista sotto il campo di ricerca
+        if query:
+            self._show_field_suggestions(query)
+        else:
+            if self.field_suggestions is not None:
+                self.field_suggestions.hide()
 
     def _create_filtered_model(self, query):
         model = QStringListModel()
@@ -483,6 +473,80 @@ class MainWindow(QMainWindow):
         matches = exact_matches + partial_matches[:20]
         model.setStringList(matches)
         return model
+
+    def _show_field_suggestions(self, query):
+        """Show field suggestions in a list below the search field, like variety search."""
+        if hasattr(self, 'field_suggestions') and self.field_suggestions is not None:
+            self.field_suggestions.deleteLater()
+
+        self.field_suggestions = QListWidget(self.root)
+        self.field_suggestions.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.field_suggestions.setUniformItemSizes(True)
+        self.field_suggestions.setStyleSheet(
+            """
+            QListWidget {
+                background: white;
+                color: #202124;
+                border: 1px solid #7a7a7a;
+                border-radius: 4px;
+                padding: 3px;
+            }
+            QListWidget::item {
+                min-height: 28px;
+                padding: 3px 7px;
+            }
+            QListWidget::item:selected {
+                background-color: #2f70b7;
+                color: white;
+            }
+            """
+        )
+        self.field_suggestions.itemClicked.connect(self._on_field_suggestion_clicked)
+        self.field_suggestions.hide()
+
+        # Cerca corrispondenze usando matching iniziale come le varietà
+        matches = []
+        for item in self._create_fields_list():
+            parts = item.split(" — ", 1)
+            code = parts[0] if len(parts) > 1 else parts[0]
+            display = item.casefold()
+
+            # Initial character matching: query all'inizio di code o display
+            # O matching parziale ovunque nel code o display
+            if query in display or query in code:
+                matches.append(item)
+
+        # Show up to 50 matches
+        for item in matches[:50]:
+            self.field_suggestions.addItem(item)
+
+        # Position below the field search
+        position = self.field_search.mapTo(
+            self.root,
+            self.field_search.rect().bottomLeft(),
+        )
+        width = min(self.field_search.width() + 20, 400)
+        height = min(300, len(matches) * 35 + 8)
+        self.field_suggestions.setGeometry(
+            position.x(),
+            position.y() + 2,
+            width,
+            height,
+        )
+        self.field_suggestions.show()
+        self.field_suggestions.raise_()
+
+    def _on_field_suggestion_clicked(self, item):
+        """Handle field suggestion click - set field_search text and combo."""
+        suggestion_text = item.text()
+        self.field_search.setText(suggestion_text)
+        # Also set the field_combo
+        for index in range(self.field_combo.count()):
+            if self.field_combo.itemText(index) == suggestion_text:
+                self.field_combo.setCurrentIndex(index)
+                break
+        self.field_suggestions.hide()
+        self.field_search.setFocus(Qt.FocusReason.OtherFocusReason)
 
     @Slot(str)
     def _filter_varieties(self):
