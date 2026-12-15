@@ -34,6 +34,9 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSpinBox,
     QSplitter,
+    QTableWidget,
+    QTableWidgetItem,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -54,7 +57,25 @@ COUNTER_FILE = BASE_DIR / "counter_session.txt"
 VARIETIES_FILE = BASE_DIR / "codici_registro_nazionale_var_vino_aggregate.csv"
 FIELDS_FILE = BASE_DIR / "fields.parquet"
 DEFAULT_SAVE_DIR = Path("")
+OPTIONS_FILE = BASE_DIR / "nikon_d80_options.txt"
 
+def load_nikon_options(path: Path) -> dict[str, list[str]]:
+    """Legge nikon_d80_options.txt nel formato 'PARAMETRO: nome' / '  - valore'."""
+    options: dict[str, list[str]] = {}
+    if not path.exists():
+        return options
+
+    current_key = None
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("PARAMETRO:"):
+            current_key = line.split(":", 1)[1].strip()
+            options.setdefault(current_key, [])
+        elif line.startswith("- ") and current_key is not None:
+            options[current_key].append(line[2:].strip())
+    return options
 
 class CameraWorker(QObject):
     connected = Signal(str)
@@ -66,6 +87,7 @@ class CameraWorker(QObject):
         super().__init__()
         self.camera = None
         self.configured = False
+        self.params = dict(param)  # Copia in memoria di camera_config.param
 
     def _ensure_camera(self):
         if self.camera is None:
@@ -74,8 +96,19 @@ class CameraWorker(QObject):
             self.configured = False
         if not self.configured:
             self.status.emit("Applicazione della configurazione...")
-            configure_camera(self.camera, param)
+            configure_camera(self.camera, self.params)
             self.configured = True
+
+    @Slot(dict)
+    def update_params(self, new_params: dict):
+        self.params = dict(new_params)
+        self.configured = False
+        if self.camera is not None:
+            try:
+                self._ensure_camera()
+                self.connected.emit("Nikon D80 connessa e riconfigurata")
+            except Exception as exc:  # noqa: BLE001
+                self.error.emit(str(exc))
 
     @Slot()
     def connect_and_configure(self):
@@ -122,6 +155,7 @@ class MainWindow(QMainWindow):
     request_connect = Signal()
     request_capture = Signal(str, int, dict)
     request_disconnect = Signal()
+    request_update_params = Signal(dict)
 
     def __init__(self):
         super().__init__()
@@ -131,6 +165,7 @@ class MainWindow(QMainWindow):
         self.pending_files = []
         self.preview_pixmap = None
         self.busy = False
+        self.skip_missing_metadata_warning = False
         self.varieties = []
         self.fields = []
         self.field_suggestions = None
@@ -141,9 +176,20 @@ class MainWindow(QMainWindow):
         self._refresh_counter()
 
     def _build_ui(self):
-        self.root = QWidget()
-        self.setCentralWidget(self.root)
-        outer_layout = QVBoxLayout(self.root)
+        # Usa QTabWidget per avere due pagine
+        self.tab_widget = QTabWidget()
+        self.setCentralWidget(self.tab_widget)
+
+        # Pagina 1: Acquisizione (existing)
+        self._build_acquisition_tab()
+
+        # Pagina 2: Configurazione camera (new)
+        self._build_camera_config_tab()
+
+    def _build_acquisition_tab(self):
+        """Build the existing acquisition tab."""
+        self.tab1 = QWidget()
+        outer_layout = QVBoxLayout(self.tab1)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         outer_layout.addWidget(splitter, 1)
@@ -305,7 +351,7 @@ class MainWindow(QMainWindow):
         splitter.addWidget(preview_panel)
         splitter.setSizes([420, 700])
 
-        self.variety_suggestions = QListWidget(self.root)
+        self.variety_suggestions = QListWidget(self.tab1)
         self.variety_suggestions.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.variety_suggestions.setUniformItemSizes(True)
         self.variety_suggestions.setStyleSheet(
@@ -330,6 +376,100 @@ class MainWindow(QMainWindow):
         self.variety_suggestions.itemClicked.connect(self._select_variety_item)
         self.variety_suggestions.hide()
 
+    def _build_camera_config_tab(self):
+        """Scheda di configurazione camera con tabella e menu a tendina."""
+        tab2 = QWidget()
+        layout = QVBoxLayout(tab2)
+
+        self.camera_options = load_nikon_options(OPTIONS_FILE)
+        self.current_camera_params = dict(param)  # Copia in memoria
+        self.param_combos: dict[str, QComboBox] = {}
+
+        self.params_table = QTableWidget(len(self.current_camera_params), 2, tab2)
+        self.params_table.setHorizontalHeaderLabels(["Parametro", "Valore"])
+        self.params_table.verticalHeader().setVisible(False)
+        self.params_table.horizontalHeader().setStretchLastSection(True)
+
+        for row, (key, default_val) in enumerate(self.current_camera_params.items()):
+            key_item = QTableWidgetItem(key)
+            key_item.setFlags(key_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            self.params_table.setItem(row, 0, key_item)
+
+            combo = QComboBox(self.params_table)
+            choices = list(self.camera_options.get(key, []))
+
+            # Match case-insensitive (es. "off" in camera_config.py vs "Off" nel .txt)
+            matched = next(
+                (c for c in choices if c.casefold() == str(default_val).casefold()),
+                None,
+            )
+            if matched is None:
+                choices.insert(0, str(default_val))
+                selected = str(default_val)
+            else:
+                selected = matched
+
+            combo.addItems(choices)
+            combo.setCurrentText(selected)
+            self.params_table.setCellWidget(row, 1, combo)
+            self.param_combos[key] = combo
+
+        self.params_table.resizeColumnToContents(0)
+        layout.addWidget(self.params_table, 1)
+
+        btn_layout = QHBoxLayout()
+        self.btn_apply_config = QPushButton("Applica configurazione")
+        self.btn_apply_config.clicked.connect(self._apply_camera_config)
+        self.btn_reset_config = QPushButton("Ripristina default")
+        self.btn_reset_config.clicked.connect(self._reset_camera_config)
+        btn_layout.addWidget(self.btn_apply_config)
+        btn_layout.addWidget(self.btn_reset_config)
+        layout.addLayout(btn_layout)
+
+        self.config_status = QLabel(
+            "Modifica i parametri e clicca 'Applica configurazione'. "
+        )
+        self.config_status.setWordWrap(True)
+        layout.addWidget(self.config_status)
+
+        self.tab_widget.addTab(self.tab1, "Acquisizione")
+        self.tab_widget.addTab(tab2, "Configurazione Camera")
+
+    def _create_fields_list(self):
+        """Crea una lista di stringhe per il QCompleter dai campi disponibili."""
+        return [f"{code} — {name}" for code, name in self.fields]
+
+    def _apply_camera_config(self):
+        """Invia al worker i parametri modificati senza toccare camera_config.py."""
+        if self.busy:
+            return
+        self.current_camera_params = {
+            key: combo.currentText() for key, combo in self.param_combos.items()
+        }
+        self.request_update_params.emit(dict(self.current_camera_params))
+        self.config_status.setText(
+            "Parametri aggiornati in memoria (verranno applicati alla fotocamera)."
+        )
+
+    def _reset_camera_config(self):
+        """Ripristina in memoria i valori originali di camera_config.py."""
+        if self.busy:
+            return
+        self.current_camera_params = dict(param)
+        for key, default_val in self.current_camera_params.items():
+            combo = self.param_combos.get(key)
+            if combo is None:
+                continue
+            idx = combo.findText(str(default_val), Qt.MatchFlag.MatchFixedString)
+            if idx >= 0:
+                combo.setCurrentIndex(idx)
+            else:
+                combo.setCurrentText(str(default_val))
+        self.request_update_params.emit(dict(self.current_camera_params))
+        self.config_status.setText(
+            "Parametri ripristinati ai valori iniziali di camera_config.py."
+        )
+
     def _build_worker(self):
         self.worker_thread = QThread(self)
         self.worker = CameraWorker()
@@ -342,10 +482,7 @@ class MainWindow(QMainWindow):
         self.worker.error.connect(self._operation_failed)
         self.worker.status.connect(self._show_status)
         self.worker_thread.start()
-
-    def _create_fields_list(self):
-        """Crea una lista di stringhe per il QCompleter dai campi disponibili."""
-        return [f"{code} — {name}" for code, name in self.fields]
+        self.request_update_params.connect(self.worker.update_params)
 
     def _load_metadata(self):
         try:
@@ -407,6 +544,9 @@ class MainWindow(QMainWindow):
 
         # Inizializza il completer con la lista dei campi
         self.field_completer.setModel(self._create_filtered_model(""))
+
+    # ... (rest of the methods continue as before)
+    # I need to copy the remaining methods from the original file
 
     @Slot(str)
     def _select_variety_suggestion(self, suggestion):
@@ -476,10 +616,10 @@ class MainWindow(QMainWindow):
 
     def _show_field_suggestions(self, query):
         """Show field suggestions in a list below the search field, like variety search."""
-        if hasattr(self, 'field_suggestions') and self.field_suggestions is not None:
+        if hasattr(self, "field_suggestions") and self.field_suggestions is not None:
             self.field_suggestions.deleteLater()
 
-        self.field_suggestions = QListWidget(self.root)
+        self.field_suggestions = QListWidget(self.tab_widget)
         self.field_suggestions.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.field_suggestions.setUniformItemSizes(True)
         self.field_suggestions.setStyleSheet(
@@ -522,7 +662,7 @@ class MainWindow(QMainWindow):
 
         # Position below the field search
         position = self.field_search.mapTo(
-            self.root,
+            self.tab_widget,
             self.field_search.rect().bottomLeft(),
         )
         width = min(self.field_search.width() + 20, 400)
@@ -658,13 +798,27 @@ class MainWindow(QMainWindow):
         site = self._combo_code(self.field_combo)
         variety = self._combo_code(self.variety_combo)
         destination = Path(self.save_path.text().strip()).expanduser()
-        if not site or not variety:
-            QMessageBox.warning(
-                self,
-                "Metadati incompleti",
-                "Inserisci sia il codice del campo sia il codice della varietà.",
+        if (not site or not variety) and not self.skip_missing_metadata_warning:
+            msg = QMessageBox(self)
+            msg.setIcon(QMessageBox.Icon.Warning)
+            msg.setWindowTitle("Metadati incompleti")
+            msg.setText("Attenzione: non sono stati selezionati sito e varietà.")
+            msg.setInformativeText("Vuoi procedere comunque con lo scatto?")
+
+            dont_show_cb = QCheckBox("Non mostrare più", msg)
+            msg.setCheckBox(dont_show_cb)
+
+            continue_btn = msg.addButton(
+                "Continua comunque", QMessageBox.ButtonRole.AcceptRole
             )
-            return
+            msg.addButton("Annulla", QMessageBox.ButtonRole.RejectRole)
+            msg.exec()
+
+            if msg.clickedButton() is not continue_btn:
+                return
+
+            if dont_show_cb.isChecked():
+                self.skip_missing_metadata_warning = True
         if not self.save_path.text().strip():
             QMessageBox.warning(
                 self,
