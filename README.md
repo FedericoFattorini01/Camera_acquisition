@@ -40,6 +40,10 @@ uv run python gui.py
 - `codici_registro_nazionale_var_vino_aggregate.csv`: Database delle varietà di vite.
 - `fields.parquet`: Database dei campi di acquisizione.
 
+## Interfaccia grafica
+
+![Interfaccia grafica](img/interface.png)
+
 ## Configurazione Fotocamera
 
 I parametri di scatto sono definiti in `camera_config.py`. Attualmente configurati per:
