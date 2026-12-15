@@ -42,7 +42,7 @@ uv run python gui.py
 
 ## Interfaccia grafica
 
-![Interfaccia grafica](img/interface.png)
+![Interfaccia grafica](img/interface_config.png)
 
 ## Configurazione Fotocamera
 
