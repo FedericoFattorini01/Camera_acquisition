@@ -4,9 +4,8 @@ Interfaccia grafica (GUI) per l'acquisizione automatizzata di immagini da fotoca
 
 ## Caratteristiche principali
 
-- **Interfaccia Intuitiva**: Sviluppata in PySide6.
 - **Gestione Metadati**: Caricamento automatico di siti da file Parquet e varietà da CSV.
-- **Ricerca Intelligente**: Filtro dinamico per varietà e campi con suggerimenti in tempo reale.
+- **Ricerca Intelligente**: Filtro per varietà di vite (Registron Nazionale varietà ITA) e campi con suggerimenti in tempo reale.
 - **Anteprima Live**: Visualizzazione immediata dello scatto JPEG per validazione rapida.
 - **Salvataggio Strutturato**: Gestione di file NEF + JPEG con nomi file standardizzati.
 - **Contatori Sessione**: Tracciamento separato e persistente dei progressivi di scatto.
