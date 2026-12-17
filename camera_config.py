@@ -1,4 +1,4 @@
-param = {
+param_nikon = {
     "expprogram"            : "M",
     "f-number"              : "f/16",
     "shutterspeed"          : "0.0500s",
@@ -25,4 +25,22 @@ param = {
     "thumbsize"             : "large",
     "highisonr"             : "Off",
     "af-area-illumination"  : "Off",
+}
+
+param_canon = {
+    "aperture"            : "8",                      
+    "shutterspeed"        : "1/20",                    
+    "imageformat"         : "RAW + L",                 
+    "capturetarget"       : "Memory card",            
+    "iso"                 : "100",                     
+    "whitebalance"        : "Color Temperature",       
+    "colortemperature"    : "5800",                    
+    "whitebalanceadjusta" : "0",                       
+    "whitebalanceadjustb" : "0",                       
+    "exposurecompensation": "0",                       
+    "colorspace"          : "sRGB",                    
+    "picturestyle"        : "Standard",                
+    "drivemode"           : "Single",                  
+    "meteringmode"        : "Center-weighted average", 
+    "reviewtime"          : "2 seconds",               
 }

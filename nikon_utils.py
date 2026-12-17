@@ -3,7 +3,7 @@ import subprocess
 import gphoto2 as gp
 from pathlib import Path
 from datetime import datetime
-from time import monotonic, sleep
+from time import monotonic, sleep, time, monotonic
 
 def connect_camera():
     for name in ("camera", "camera_file", "cam_file"):
@@ -62,96 +62,113 @@ def connect_camera():
         raise
     return camera
 
-
-def configure_camera(camera, parameters):
-    config = camera.get_config()
-
-    print("Applicazione parametri:")
-    for name, value in parameters.items():
-        try:
-            widget = config.get_child_by_name(name)
-            widget.set_value(value)
-            print(f"  -  {name:20s} -> {value}")
-        except gp.GPhoto2Error as e:
-            print(f"  x  {name:20s}   ERRORE: {e}")
-  
-    camera.set_config(config)
-  
-    #print("\nVerifica:")
-    #config = camera.get_config()
-    #for name, expected in parameters.items():
-    #    try:
-    #        actual = config.get_child_by_name(name).get_value()
-    #        ok = str(actual) == str(expected)
-    #        print(f"  {'✓' if ok else '≠'}  {name:20s}  atteso={expected!r:15s}  letto={actual!r}")
-    #    except gp.GPhoto2Error:
-    #        print(f"  ?  {name:20s}  impossibile leggere")
-
-
-def capture_image(camera, save_dir: Path, shot_number: int, info_metadati: dict):
-    """Scatta e salva i file generati dalla camera (es. NEF + JPG)."""
-    save_dir.mkdir(parents=True, exist_ok=True)
- 
-    file_path = camera.capture(gp.GP_CAPTURE_IMAGE)
-    folder = file_path.folder or "/"
-    stem_orig = Path(file_path.name).stem 
- 
-    found_files = {(folder, file_path.name): "capture()"}
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M")
- 
-    site = info_metadati.get('site', 'X')
-    variety = info_metadati.get('variety', 'UNK')
-    prefix = "CALIB_" if info_metadati.get('is_calib') else ""
-    base_name = f"{prefix}{timestamp}_{site}_{variety}_{shot_number:05d}" 
- 
-    print("-- Attendo i file generati dalla camera --")
-    deadline = monotonic() + 5
-    saw_event = False
-    while monotonic() < deadline:
-        event_type, event_data = camera.wait_for_event(1000)
-        if event_type == gp.GP_EVENT_FILE_ADDED and event_data is not None:
-            event_folder = event_data.folder or folder
-            found_files.setdefault((event_folder, event_data.name), "wait_for_event")
-            saw_event = True
-        elif event_type == gp.GP_EVENT_TIMEOUT and saw_event:
+def _drain_events(camera, timeout_ms: int = 100, max_rounds: int = 30) -> list:
+    """Svuota gli eventi PTP pendenti e restituisce eventuali CameraFilePath aggiunti."""
+    added_files = []
+    for _ in range(max_rounds):
+        event_type, event_data = camera.wait_for_event(timeout_ms)
+        if event_type == gp.GP_EVENT_FILE_ADDED:
+            added_files.append(event_data)
+        elif event_type == gp.GP_EVENT_TIMEOUT:
             break
- 
-    try:
-        for name, _ in camera.folder_list_files(folder):
-            if Path(name).stem == stem_orig:
-                found_files.setdefault((folder, name), "folder_list_files")
-    except gp.GPhoto2Error as e:
-        print(f"  ! Impossibile elencare i file nella cartella {folder}: {e}")
- 
-    saved_paths = []
-    print("-- Download dei file --")
-   
-    for (folder, name), source in found_files.items():
-        ext = Path(name).suffix.lower()
-        if ext not in ['.jpg', '.nef']:
-            continue
-     
-        destination = save_dir / f"{base_name}{ext}"
-        #succes = False
-     
-        for attempt in range(1,6):
-            try:
-                if attempt > 1: 
-                    sleep(0.5)
-                 
-                camera_file = camera.file_get(folder, name, gp.GP_FILE_TYPE_NORMAL)
-                destination.write_bytes(camera_file.get_data_and_size())
-                saved_paths.append(destination)
-                break
-            except gp.GPhoto2Error as e:
-                print(f'-- Tentativo {attempt} fallito per {name}: {e}')
-                #last_error = e
-            finally:
-                gc.collect()
-        #if not succes:
-        #    print(f"ERROR CRITICO: Impossibile scaricare {name}")
+    return added_files
 
-    return saved_paths
+def configure_camera(camera, params: dict[str, str]) -> None:
+    """Applica i parametri di configurazione e drena gli eventi PTP residui."""
+    config = camera.get_config()
+    for key, value in params.items():
+        try:
+            widget = config.get_child_by_name(key)
+            widget.set_value(str(value))
+        except gp.GPhoto2Error:
+            # Ignora eventuali parametri non supportati o read-only sul modello corrente
+            continue
+    camera.set_config(config)
+    _drain_events(camera, timeout_ms=100)
+
+def _build_base_stem(shot_number: int, metadata: dict) -> str:
+    """Costruisce il prefisso del nome file a partire dai metadati della GUI."""
+    parts = []
+    site = str(metadata.get("site") or "").strip()
+    variety = str(metadata.get("variety") or "").strip()
+    if site:
+        parts.append(f"S{site}")
+    if variety:
+        parts.append(f"V{variety}")
+    if metadata.get("is_calib"):
+        parts.append("CALIB")
+    parts.append(f"{shot_number:05d}")
+    return "_".join(parts)
+
+def capture_image(
+    camera,
+    staging_dir: Path,
+    shot_number: int,
+    metadata: dict,
+) -> list[Path]:
+    """
+    Scatta e scarica tutti i file prodotti (CR2+JPG su Canon, NEF+JPG su Nikon)
+    senza chiamare file_delete quando i file sono in Internal RAM.
+    """
+    staging_dir = Path(staging_dir)
+    staging_dir.mkdir(parents=True, exist_ok=True)
+
+    # Svuota eventuali eventi residui prima di scattare
+    _drain_events(camera, timeout_ms=50)
+
+    # Scatto principale: restituisce il primo file (es. .CR2 o .NEF)
+    captured_paths = []
+    try:
+        camera.trigger_capture()
+    except gp.GPhoto2Error:
+        # Fallback per fotocamere che non supportano trigger_capture (es. Nikon D80)
+        captured_paths.append(camera.capture(gp.GP_CAPTURE_IMAGE))
+
+    expected_files = 2 if "+" in str(metadata.get("imageformat", "")) else 1
+    deadline = monotonic() + 8.0
+    while len(captured_paths) < expected_files and monotonic() < deadline:
+        event_type, event_data = camera.wait_for_event(500)
+        if event_type == gp.GP_EVENT_FILE_ADDED:
+            if not any(
+                p.folder == event_data.folder and p.name == event_data.name
+                for p in captured_paths
+            ):
+                captured_paths.append(event_data)
+        elif event_type == gp.GP_EVENT_CAPTURE_COMPLETE and captured_paths:
+            extra = _drain_events(camera, timeout_ms=150, max_rounds=5)
+            for item in extra:
+                if not any(
+                    p.folder == item.folder and p.name == item.name
+                    for p in captured_paths
+                ):
+                    captured_paths.append(item)
+            break
+
+    stem = _build_base_stem(shot_number, metadata)
+    saved_files: list[Path] = []
+
+    for cam_file_path in captured_paths:
+        suffix = Path(cam_file_path.name).suffix.lower()
+        target = staging_dir / f"{stem}{suffix}"
+
+        camera_file = camera.file_get(
+            cam_file_path.folder,
+            cam_file_path.name,
+            gp.GP_FILE_TYPE_NORMAL,
+        )
+        camera_file.save(str(target))
+        saved_files.append(target)
+
+        # Elimina dalla fotocamera SOLO se salvato su scheda memoria (non Internal RAM)
+        if "ram" not in cam_file_path.folder.lower() and "sdram" not in cam_file_path.folder.lower():
+            try:
+                camera.file_delete(cam_file_path.folder, cam_file_path.name)
+            except gp.GPhoto2Error:
+                pass
+
+    # Drena eventuali eventi di chiusura post-download
+    _drain_events(camera, timeout_ms=50, max_rounds=5)
+    return saved_files
 
 def get_next_shot_number(file_path=Path("last_shot.txt")):
     if file_path.exists():

@@ -33,15 +33,34 @@ uv run python gui.py
 ## Struttura del Progetto
 
 - `gui.py`: Script principale dell'interfaccia grafica.
-- `nikon_utils.py`: Funzioni di basso livello per connessione, configurazione e scatto.
-- `camera_config.py`: Parametri tecnici della fotocamera (ISO, diaframma, tempi, etc.).
+- `nikon_utils.py`: Funzioni base per connessione, configurazione, scatto e contatore.
+- `camera_config.py`: Parametri della fotocamera (ISO, diaframma, tempi, etc.).
 - `metadati.py`: Definizioni di default per siti e varietà.
 - `codici_registro_nazionale_var_vino_aggregate.csv`: Database delle varietà di vite.
 - `fields.parquet`: Database dei campi di acquisizione.
 
 ## Interfaccia grafica
 
-![Interfaccia grafica](img/interface_config.png)
+<img src="img/interface_config.png" width='800' center>
+
+### Primi passi
+---
+1. **Avviare** una connessione con la camera *Connetti e configura*
+
+    1.1 Attendere che la appaiano le scritte *Nikon D80 connessa e riconfigurata* e *Fotocamera pronta*
+2. **Selezione** dei codici, campo e varietà (*opzionabile*)
+
+    2.1 **Campi --** La ricerca per campi è collegata ad una tabella contenente **codici** e **nomi** dei **campi**, quindi digitando un numero o una lettera del campo di appartenenza verrà aperto un menù interattivo dal quale di può scegliere.
+
+    ![Esempio motore di ricerca campi](img/example_fields.png)
+
+    2.2 **Varietà --** Anche per la ricerca varietale la procedura è pressocchè la medesima
+
+    ![Esempio motore di ricerca campi](img/example_variety.png)
+
+    | per lettera | per numero |
+    | :--: | :--: |
+    | <img src="img/example_variety.png" width="640"> | <img src="img/esample_variety2.png" width="640"> |
 
 ## Configurazione Fotocamera
 

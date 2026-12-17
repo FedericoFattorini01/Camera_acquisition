@@ -41,7 +41,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from camera_config import param
+from camera_config import param_nikon, param_canon
+try :
+    import gphoto2 as gp
+except ImportError:
+    gp = None
 from metadati import site as default_site
 from metadati import variety as default_variety
 from nikon_utils import (
@@ -57,7 +61,56 @@ COUNTER_FILE = BASE_DIR / "counter_session.txt"
 VARIETIES_FILE = BASE_DIR / "codici_registro_nazionale_var_vino_aggregate.csv"
 FIELDS_FILE = BASE_DIR / "fields.parquet"
 DEFAULT_SAVE_DIR = Path("")
-OPTIONS_FILE = BASE_DIR / "nikon_d80_options.txt"
+NIKON_OPTIONS = BASE_DIR / "nikon_d80_options.txt"
+CANON_OPTIONS = BASE_DIR / "canon_40d_options.txt"
+
+BRAND_DEFAULTS: dict[str, dict[str, str]] = {
+    "nikon": param_nikon,
+    "canon": param_canon,
+}
+
+def detect_camera_info(camera) -> tuple[str, str]:
+    """Legge il nome della fotocamera da gphoto2 e restituisce (modello, brand)."""
+    model_name = ""
+
+    # 1. Prova tramite abilities di python-gphoto2
+    try:
+        abilities = camera.get_abilities()
+        if getattr(abilities, "model", None):
+            model_name = str(abilities.model).strip()
+    except Exception:
+        pass
+
+    # 2. Fallback tramite summary di python-gphoto2
+    if not model_name:
+        try:
+            summary = camera.get_summary()
+            for line in getattr(summary, "text", "").splitlines():
+                if line.lower().startswith("model:"):
+                    model_name = line.split(":", 1)[1].strip()
+                    break
+        except Exception:
+            pass
+
+    # 3. Fallback tramite autodetect di gphoto2
+    if not model_name and gp is not None:
+        try:
+            detected = gp.Camera.autodetect()
+            if detected:
+                model_name = str(detected[0][0]).strip()
+        except Exception:
+            pass
+
+    lower_name = model_name.casefold()
+    if "canon" in lower_name:
+        brand = "canon"
+    elif "nikon" in lower_name:
+        brand = "nikon"
+    else:
+        brand = "unknown"
+
+    return (model_name or "Fotocamera sconosciuta", brand)
+
 
 def load_nikon_options(path: Path) -> dict[str, list[str]]:
     """Legge nikon_d80_options.txt nel formato 'PARAMETRO: nome' / '  - valore'."""
@@ -79,6 +132,7 @@ def load_nikon_options(path: Path) -> dict[str, list[str]]:
 
 class CameraWorker(QObject):
     connected = Signal(str)
+    camera_detected = Signal(str, str, dict)  # (model_name, brand, active_params)
     captured = Signal(list)
     error = Signal(str)
     status = Signal(str)
@@ -87,34 +141,54 @@ class CameraWorker(QObject):
         super().__init__()
         self.camera = None
         self.configured = False
-        self.params = dict(param)  # Copia in memoria di camera_config.param
+        self.brand = "nikon"
+        self.model_name = "Nikon"
+        self.params = dict(param_nikon)
+        self.user_customized = False
 
     def _ensure_camera(self):
         if self.camera is None:
-            self.status.emit("Connessione alla Nikon D80...")
+            self.status.emit("Connessione alla fotocamera...")
             self.camera = connect_camera()
             self.configured = False
+
+            model_name, detected_brand = detect_camera_info(self.camera)
+            self.model_name = model_name
+
+            # Se riconosce Canon o Nikon, carica il relativo set di default
+            # (mantenendo eventuali modifiche manuali già fatte per lo stesso brand)
+            if detected_brand in BRAND_DEFAULTS and (
+                not self.user_customized or detected_brand != self.brand
+            ):
+                self.brand = detected_brand
+                self.params = dict(BRAND_DEFAULTS[detected_brand])
+                self.user_customized = False
+
+            self.camera_detected.emit(self.model_name, self.brand, dict(self.params))
+
         if not self.configured:
-            self.status.emit("Applicazione della configurazione...")
+            self.status.emit(f"Applicazione configurazione ({self.model_name})...")
             configure_camera(self.camera, self.params)
             self.configured = True
 
     @Slot(dict)
     def update_params(self, new_params: dict):
         self.params = dict(new_params)
+        self.user_customized = True
         self.configured = False
         if self.camera is not None:
             try:
                 self._ensure_camera()
-                self.connected.emit("Nikon D80 connessa e riconfigurata")
-            except Exception as exc:  # noqa: BLE001
+                self.connected.emit(f"{self.model_name} connessa e riconfigurata")
+            except Exception as exc:  
+                self._release_camera()
                 self.error.emit(str(exc))
 
     @Slot()
     def connect_and_configure(self):
         try:
             self._ensure_camera()
-            self.connected.emit("Nikon D80 connessa e configurata")
+            self.connected.emit(f"{self.model_name} connessa e configurata")
         except Exception as exc:  # noqa: BLE001
             self._release_camera()
             self.error.emit(str(exc))
@@ -123,7 +197,7 @@ class CameraWorker(QObject):
     def acquire(self, staging_dir, shot_number, metadata):
         try:
             self._ensure_camera()
-            self.connected.emit("Nikon D80 connessa e configurata")
+            self.connected.emit(f"{self.model_name} connessa e configurata")
             self.status.emit(f"Acquisizione dello scatto {shot_number}...")
             paths = capture_image(
                 self.camera,
@@ -135,6 +209,7 @@ class CameraWorker(QObject):
                 raise RuntimeError("La fotocamera non ha restituito file scaricabili.")
             self.captured.emit([str(path) for path in paths])
         except Exception as exc:
+            self._release_camera()
             self.error.emit(str(exc))
 
     def _release_camera(self):
@@ -159,7 +234,7 @@ class MainWindow(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Acquisizione remota Nikon D80")
+        self.setWindowTitle("Acquisizione remota Camera")
         self.resize(1120, 720)
         self.pending_dir = None
         self.pending_files = []
@@ -377,45 +452,30 @@ class MainWindow(QMainWindow):
         self.variety_suggestions.hide()
 
     def _build_camera_config_tab(self):
-        """Scheda di configurazione camera con tabella e menu a tendina."""
+        """Scheda di configurazione camera con tabella dinamica per brand."""
         tab2 = QWidget()
         layout = QVBoxLayout(tab2)
 
-        self.camera_options = load_nikon_options(OPTIONS_FILE)
-        self.current_camera_params = dict(param)  # Copia in memoria
+        self.options_by_brand = {
+            "nikon": load_nikon_options(NIKON_OPTIONS),
+            "canon": load_nikon_options(CANON_OPTIONS),
+        }
+        self.current_brand = "nikon"
+        self.current_camera_params: dict[str, str] = {}
         self.param_combos: dict[str, QComboBox] = {}
 
-        self.params_table = QTableWidget(len(self.current_camera_params), 2, tab2)
+        self.detected_camera_label = QLabel(
+            "Fotocamera non ancora rilevata (caricati parametri Nikon di default)"
+        )
+        layout.addWidget(self.detected_camera_label)
+
+        self.params_table = QTableWidget(0, 2, tab2)
         self.params_table.setHorizontalHeaderLabels(["Parametro", "Valore"])
         self.params_table.verticalHeader().setVisible(False)
         self.params_table.horizontalHeader().setStretchLastSection(True)
-
-        for row, (key, default_val) in enumerate(self.current_camera_params.items()):
-            key_item = QTableWidgetItem(key)
-            key_item.setFlags(key_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-            self.params_table.setItem(row, 0, key_item)
-
-            combo = QComboBox(self.params_table)
-            choices = list(self.camera_options.get(key, []))
-
-            # Match case-insensitive (es. "off" in camera_config.py vs "Off" nel .txt)
-            matched = next(
-                (c for c in choices if c.casefold() == str(default_val).casefold()),
-                None,
-            )
-            if matched is None:
-                choices.insert(0, str(default_val))
-                selected = str(default_val)
-            else:
-                selected = matched
-
-            combo.addItems(choices)
-            combo.setCurrentText(selected)
-            self.params_table.setCellWidget(row, 1, combo)
-            self.param_combos[key] = combo
-
-        self.params_table.resizeColumnToContents(0)
         layout.addWidget(self.params_table, 1)
+
+        self._populate_params_table(param_nikon)
 
         btn_layout = QHBoxLayout()
         self.btn_apply_config = QPushButton("Applica configurazione")
@@ -427,13 +487,64 @@ class MainWindow(QMainWindow):
         layout.addLayout(btn_layout)
 
         self.config_status = QLabel(
-            "Modifica i parametri e clicca 'Applica configurazione'. "
+            "Modifica i parametri e clicca 'Applica configurazione'."
         )
         self.config_status.setWordWrap(True)
         layout.addWidget(self.config_status)
 
         self.tab_widget.addTab(self.tab1, "Acquisizione")
         self.tab_widget.addTab(tab2, "Configurazione Camera")
+    
+    def _populate_params_table(self, params_dict: dict[str, str]):
+        """Ricostruisce le righe della tabella in base al dizionario attivo."""
+        self.current_camera_params = dict(params_dict)
+        self.param_combos.clear()
+        self.params_table.setRowCount(len(self.current_camera_params))
+
+        options_map = self.options_by_brand.get(self.current_brand, {})
+
+        for row, (key, current_val) in enumerate(self.current_camera_params.items()):
+            key_item = QTableWidgetItem(key)
+            key_item.setFlags(key_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            self.params_table.setItem(row, 0, key_item)
+
+            combo = QComboBox(self.params_table)
+            choices = list(options_map.get(key, []))
+
+            # Se per Canon non esiste ancora canon_options.txt, rende modificabile il campo
+            if not choices:
+                combo.setEditable(True)
+
+            matched = next(
+                (c for c in choices if c.casefold() == str(current_val).casefold()),
+                None,
+            )
+            if matched is None:
+                choices.insert(0, str(current_val))
+                selected = str(current_val)
+            else:
+                selected = matched
+
+            combo.addItems(choices)
+            combo.setCurrentText(selected)
+            self.params_table.setCellWidget(row, 1, combo)
+            self.param_combos[key] = combo
+
+        self.params_table.resizeColumnToContents(0)
+
+    @Slot(str, str, dict)
+    def _on_camera_detected(self, model_name: str, brand: str, active_params: dict):
+        """Aggiorna la UI quando il worker rileva una Canon o una Nikon."""
+        self.setWindowTitle(f"Acquisizione remota — {model_name}")
+        if brand in BRAND_DEFAULTS:
+            self.current_brand = brand
+        self.detected_camera_label.setText(
+            f"Fotocamera rilevata: {model_name} (profilo: {self.current_brand.upper()})"
+        )
+        self._populate_params_table(active_params)
+        self.config_status.setText(
+            f"Caricati automaticamente i parametri per {model_name}."
+        )
 
     def _create_fields_list(self):
         """Crea una lista di stringhe per il QCompleter dai campi disponibili."""
@@ -452,22 +563,14 @@ class MainWindow(QMainWindow):
         )
 
     def _reset_camera_config(self):
-        """Ripristina in memoria i valori originali di camera_config.py."""
+        """Ripristina in memoria i valori originali del brand rilevato (Canon o Nikon)."""
         if self.busy:
             return
-        self.current_camera_params = dict(param)
-        for key, default_val in self.current_camera_params.items():
-            combo = self.param_combos.get(key)
-            if combo is None:
-                continue
-            idx = combo.findText(str(default_val), Qt.MatchFlag.MatchFixedString)
-            if idx >= 0:
-                combo.setCurrentIndex(idx)
-            else:
-                combo.setCurrentText(str(default_val))
+        default_dict = BRAND_DEFAULTS.get(self.current_brand, param_nikon)
+        self._populate_params_table(default_dict)
         self.request_update_params.emit(dict(self.current_camera_params))
         self.config_status.setText(
-            "Parametri ripristinati ai valori iniziali di camera_config.py."
+            f"Parametri ripristinati ai default {self.current_brand.upper()}."
         )
 
     def _build_worker(self):
@@ -475,6 +578,7 @@ class MainWindow(QMainWindow):
         self.worker = CameraWorker()
         self.worker.moveToThread(self.worker_thread)
         self.request_connect.connect(self.worker.connect_and_configure)
+        self.worker.camera_detected.connect(self._on_camera_detected)
         self.request_capture.connect(self.worker.acquire)
         self.request_disconnect.connect(self.worker.disconnect_camera)
         self.worker.connected.connect(self._camera_connected)
@@ -716,6 +820,17 @@ class MainWindow(QMainWindow):
             self._show_variety_suggestions()
         else:
             self.variety_suggestions.hide()
+    
+    def _show_variety_suggestions(self):
+        position = self.variety_search.mapTo(
+            self.tab1,
+            self.variety_search.rect().bottomLeft(),
+        )
+        width = max(self.variety_search.width(), 320)
+        height = min(260, self.variety_suggestions.count() * 30 + 8)
+        self.variety_suggestions.setGeometry(position.x(), position.y() + 2, width, height)
+        self.variety_suggestions.show()
+        self.variety_suggestions.raise_()
 
     def eventFilter(self, watched, event):
         variety_search = getattr(self, "variety_search", None)
@@ -814,7 +929,7 @@ class MainWindow(QMainWindow):
             msg.addButton("Annulla", QMessageBox.ButtonRole.RejectRole)
             msg.exec()
 
-            if msg.clickedButton() is not continue_btn:
+            if msg.clickedButton() != continue_btn:
                 return
 
             if dont_show_cb.isChecked():
@@ -842,6 +957,7 @@ class MainWindow(QMainWindow):
             "site": site,
             "variety": variety,
             "is_calib": self.calibration_check.isChecked(),
+            "imageformat": self.current_camera_params.get("imageformat") or self.current_camera_params.get("imagequality", "")
         }
         self._set_busy(True)
         self.preview_pixmap = None
